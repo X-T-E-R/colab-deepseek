@@ -1,6 +1,7 @@
 """Build and launch once, or validate the service already on this port."""
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -58,7 +59,7 @@ def deploy():
     stage.prepare(data)
     if stage.PACK.exists():
         ready.edit_receipt(stage.PACK)
-    mark('正在编译 Basalt，同时从 Hugging Face 下载并校验权重')
+    mark('正在编译 Basalt 并校验权重，缺失文件将从 Hugging Face 下载')
     with ThreadPoolExecutor(2) as pool:
         build = pool.submit(sp.run, ['bash', 'build.sh', COMMIT], check=True)
         disk = pool.submit(sp.run, [sys.executable, '-Bu', '-m', 'runtime.stage'], check=True)
@@ -81,10 +82,19 @@ def deploy():
     tag = f'ds1214-{time.time_ns()}'
     home = Path(f'results/{tag}-home').absolute()
     home.mkdir()
-    with Path(f'results/{tag}-start.log').open('xb') as log:
+    launch_log = Path(f'results/{tag}-start.log')
+    with launch_log.open('xb') as log:
         service = sp.Popen(['bash', 'ops/start.sh', tag], stdin=sp.DEVNULL,
                            stdout=log, stderr=sp.STDOUT, start_new_session=True, env=dict(os.environ, HOME=str(home)))
-    ready.verify(PORT, Path.cwd(), process=service, wait=2000)
+    try:
+        # The patched engine waits 1800 s for READY; allow time for the GPU plan and server startup too.
+        ready.verify(PORT, Path.cwd(), process=service, wait=2000)
+    except RuntimeError:
+        for path in (launch_log, Path('results') / tag / 'server.log'):
+            if path.is_file():
+                with path.open(errors='replace') as lines:
+                    print(path.absolute(), *deque(lines, maxlen=4), sep='\n', flush=True)
+        raise
     mark('Basalt 加载完成')
 
 

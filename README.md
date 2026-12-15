@@ -58,14 +58,14 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-只想检查状态，访问 `GET /health` 或 `GET /v1/models` 即可。下载中断后可在同一运行时重新全部运行，已校验的磁盘文件会复用。若提示部署仍在进行，查看 `/content/colab-deepseek/runtime/results/bootstrap.log`。若空间不足或模型包转换中断，换空白运行时重新启动，避免重复合并。
+只想检查状态，访问 `GET /health` 或 `GET /v1/models` 即可。下载中断后可在同一运行时重新全部运行，已校验的磁盘文件会复用。慢盘加载专家分片可能超过 15 分钟，启动器给引擎留出 30 分钟。若提示部署仍在进行，查看 `/content/colab-deepseek/runtime/results/bootstrap.log`。若空间不足或模型包转换中断，换空白运行时重新启动，避免重复合并。
 
 ## 运行的版本
 
 [Basalt](https://github.com/jesdga95/basalt) 运行 1214 版 `UD-IQ2_XXS` 主干和完整的 `IQ4_NL` Engram，使用动态视觉、`--kv fp8`、524,288 token 上下文和 3 个并发槽。DSpark 每阶段取 128 个草稿专家中的 64 个，单窗最多 6 token。主模型仍是 40 层、每层 384 个专家。模型包合并了社区 rank-2 拒答方向编辑，改动 80 个投影，与原始模型的回答行为有差异。
 
-以下数据来自同配置的 G4 运行实例。独立笔记本尚未在空白 G4 上完整冷启动，CLI 的 SSH 转发也尚未实测。
+在已有权重、模型包和编译缓存的 G4 上，按顺序执行笔记本的三个代码格，实测 **16 分 3 秒**后服务就绪。这个时间不含首次下载和模型转换。空白 G4 上的完整冷启动和 CLI 的 SSH 转发尚未实测。
 
-单路长文实测：输入 217,631 token，前缀命中 0；117.08 秒收到首个有效输出，211.87 秒看到首段正文。共输出 20,259 token，含正文 7,533 token。客户端观测的流式生成速度为 131.16 token/s；算上等待共 271.62 秒，端到端 74.59 token/s，只计正文为 27.73 token/s。
+同配置 G4 单路长文实测：输入 217,631 token，前缀命中 0；117.08 秒收到首个有效输出，211.87 秒看到首段正文。共输出 20,259 token，含正文 7,533 token。客户端观测的流式生成速度为 131.16 token/s；算上等待共 271.62 秒，端到端 74.59 token/s，只计正文为 27.73 token/s。
 
 [MIT 许可](LICENSE) · [依赖与模型来源](NOTICES.md)。修改 `runtime/` 后，用装有 `nbformat` 的 Python 执行 `python make_notebook.py` 重建独立笔记本。

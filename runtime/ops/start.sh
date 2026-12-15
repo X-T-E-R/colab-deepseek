@@ -9,6 +9,8 @@ pack="$PWD/1214.basalt"
 export BASALT_ENGRAM_FILE=$PWD/table.ssd BASALT_ENGRAM_LAYOUT=$PWD/layout.txt BASALT_ENGRAM_LAZY_OPEN=1
 export BASALT_DS1214_SHARDS=$PWD/shards/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf
 export PYTHONDONTWRITEBYTECODE=1
+# The downloader's PyYAML must not shadow the version pinned by Basalt's uv.lock.
+unset PYTHONPATH
 PYTHONPATH=src/tools src/.venv/bin/python -B - "$out" <<'PY'
 from pathlib import Path
 import os, sys, json, psutil

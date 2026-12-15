@@ -77,8 +77,10 @@ def verify(port, root, *, process=None, wait=0):
             health = get(port, '/health')
             if health and health.get('loaded') is True:
                 break
-        if time.monotonic() >= deadline or (process and process.poll() is not None):
-            raise RuntimeError('Basalt not ready; inspect the launch and server logs')
+        if process and process.poll() is not None:
+            raise RuntimeError(f'Basalt 启动进程已退出，退出码 {process.returncode}。')
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'等待 {wait} 秒后，Basalt 尚未就绪。')
         time.sleep(4)
     check_loaded(health, get(port, '/v1/models')['data'], get(port, '/metrics')['engine'])
     argv = live.cmdline()
