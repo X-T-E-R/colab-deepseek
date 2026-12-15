@@ -1,0 +1,560 @@
+--- a/include/basalt/core/expert_tier.hpp
++++ b/include/basalt/core/expert_tier.hpp
+@@ -65,6 +65,8 @@
+     std::string path;           ///< the pack
+     int fd = -1;                ///< a descriptor of it
+     FileRange range;            ///< the experts section
++    // Per layer: non-interleaved GGUF tensors, each with n_expert equal slices. No file homes in this mode.
++    std::vector<std::vector<FileRange>> tensor_ranges;
+     /// The cards the load received: in gpu-mode peer the cards after the main one are the second cards, each holding a
+     /// block of layers, dealt by model::PeerHooks.
+     model::GpuCards gpus;
+--- a/src/core/expert_tier.cpp
++++ b/src/core/expert_tier.cpp
+@@ -458,6 +458,10 @@
+ 
+     // the CPU side: the file view, the per-layer formats, the pool
+     if (homes_.file > 0) {
++        if (!s_.tensor_ranges.empty()) {
++            err = s_.name + ": GGUF tensor ranges require all experts resident; file homes per layer: " + std::to_string(homes_.file);
++            return false;
++        }
+         std::optional<platform::MappedFile> mf = platform::MappedFile::open_ro(s_.path, &err);
+         if (!mf) return false;
+         file_ = std::move(*mf);
+--- a/src/core/expert_tier_ram.cpp
++++ b/src/core/expert_tier_ram.cpp
+@@ -153,7 +153,18 @@
+     }
+     // every expert's blob: into its RAM place, and onto the card that is its home, in the start's pass (the file's
+     // share is not read)
+-    const int experts_file = plan.file_fd(s_.fd);
++    const int experts_file = s_.tensor_ranges.empty() ? plan.file_fd(s_.fd) : -1;
++    const auto add = [&](core::LoadItem it, int l, int e) {
++        if (s_.tensor_ranges.empty()) return plan.add(it);
++        for (const FileRange& tensor : s_.tensor_ranges[(size_t) l]) {
++            it.file = plan.file(tensor.path);
++            it.bytes = tensor.bytes / n_expert_;
++            it.off = tensor.offset + e * it.bytes;
++            plan.add(it);
++            if (it.host) it.host += it.bytes;
++            if (it.dev) it.dev = static_cast<uint8_t*>(it.dev) + it.bytes;
++        }
++    };
+     int main_device = 0;
+     if (cudaGetDevice(&main_device) != cudaSuccess) main_device = 0;
+     for (int l = 0; l < n_layers_; ++l) {
+@@ -165,7 +176,7 @@
+             it.bytes = blob_bytes_at(l, e);
+             if (ram_idx_[idx] >= 0) {
+                 it.host = ram_ptr(l, e);
+-                plan.add(it);
++                add(it, l, e);
+                 it.host = nullptr;
+             }
+             if (!device_home.empty() && device_home[idx] >= 0) {
+@@ -177,7 +188,7 @@
+                     it.dev = peer_for(l)->slot_ptr(home);
+                     it.device = peer_for(l)->device();
+                 }
+-                plan.add(it);
++                add(it, l, e);
+             }
+         }
+     }
+@@ -364,7 +375,7 @@
+         }
+     }
+     // what the load left in the page cache goes
+-    platform::advise_dontneed(s_.fd, s_.range.offset, s_.range.size());
++    if (s_.tensor_ranges.empty()) platform::advise_dontneed(s_.fd, s_.range.offset, s_.range.size());
+     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - ram_t0_).count();
+     uint64_t loaded_bytes = 0;
+     for (int l = 0; l < n_layers_; ++l)
+--- a/src/models/deepseek41/model.cpp
++++ b/src/models/deepseek41/model.cpp
+@@ -164,7 +164,9 @@
+             if (!engram_ram_.open(e.path, e.file_offset, e.rows * (uint64_t) e.row_bytes, core::RamTable::kNgramPart, plan, err) ||
+                 !engram_->open_ram(engram_ram_.data(), e.rows, err, e.row_bytes))
+                 return false;
+-        } else if (!engram_->open(e.path, e.file_offset, e.rows, 256, 1 << 20, err, e.row_bytes)) {
++        } else if (!engram_->open(e.path, e.file_offset, e.rows, 256,
++                                  pack_.expert_tensors.empty() ? 1 << 20 : (1ull << 30) / e.row_bytes,
++                                  err, e.row_bytes)) {
+             return false;
+         }
+     }
+@@ -228,6 +230,7 @@
+             tl.expert_offset = e.expert_off;
+             tl.expert_bytes = e.expert_bytes;
+         }
++        if (!pack_.expert_tensors.empty()) s.tensor_ranges.push_back(pack_.expert_tensors[(size_t) l]);
+         s.layers.push_back(std::move(tl));
+         s.share_stride = std::max<uint64_t>(s.share_stride, staged_stride(e));
+     }
+@@ -733,8 +736,13 @@
+     }
+     // each section is read from the part that holds it: the tensors of `gguf` from one, the experts from another
+     embd_fd_ = platform::open_fd_utf8(pack_.gguf_path);
+-    experts_fd_ = platform::open_fd_utf8(pack_.experts_range.path);
+-    if (embd_fd_ < 0 || experts_fd_ < 0) return {model::Status::Error, "deepseek41: cannot open " + (embd_fd_ < 0 ? pack_.gguf_path : pack_.experts_range.path)};
++    if (embd_fd_ < 0) return {model::Status::Error, "deepseek41: cannot open " + pack_.gguf_path};
++    if (pack_.expert_tensors.empty()) {
++        experts_fd_ = platform::open_fd_utf8(pack_.experts_range.path);
++        if (experts_fd_ < 0) return {model::Status::Error, "deepseek41: cannot open " + pack_.experts_range.path};
++    } else if (req.ple_io == "ram") {
++        return {model::Status::Error, "deepseek41: hybrid Engram requires --ple-io direct"};
++    }
+     CacheFormat fmt = CacheFormat::Fp8;
+     if (!req.kv.empty() && !ctxp::cache_format(req.kv, fmt)) return {model::Status::Error, "deepseek41: --kv " + req.kv + ": fp8 or fp16"};
+     set_cache_format(fmt);
+--- a/src/models/deepseek41/pack.cpp
++++ b/src/models/deepseek41/pack.cpp
+@@ -2,6 +2,7 @@
+ #include "models/deepseek41/pack.hpp"
+ 
+ #include "basalt/model/pack_json.hpp"
++#include "basalt/artifact/gguf_reader.hpp"
+ #include "models/deepseek41/engram_rows.hpp"
+ 
+ #include <climits>
+@@ -18,6 +19,51 @@
+ 
+ const Json* member(const Json& o, const char* k) { return o.get(k); }
+ 
++bool routed_tensors(Pack& p, uint64_t total, std::string& err) {
++    const char* shard = std::getenv("BASALT_DS1214_SHARDS");
++    if (!shard || !*shard || p.geo.n_expert != 384 || p.geo.n_layers != 40) {
++        err = "expected BASALT_DS1214_SHARDS and 40x384 GGUF geometry";
++        return false;
++    }
++    try {
++        const auto src = GgufModel::open(shard);
++        p.expert_tensors.resize(p.experts.size());
++        uint64_t offset = 0;
++        for (size_t l = 0; l < p.experts.size(); ++l) {
++            const auto& layer = p.experts[l];
++            if (layer.has_per_expert() || layer.offset != offset) {
++                err = "expected contiguous uniform expert layers";
++                return false;
++            }
++            for (const std::string role : {"gate", "up", "down"}) {
++                const std::string name = "blk." + std::to_string(l) + ".ffn_" + role + "_exps.weight";
++                size_t s = 0;
++                const auto* t = src.find(name, &s);
++                const uint64_t n = p.geo.n_embd, ff = p.geo.n_ff_exp;
++                const bool down = role == "down";
++                if (!t || !src.in_bounds(*t, s) || (int)t->type != (down ? layer.d_type : layer.gu_type) ||
++                    t->shape != std::vector<uint64_t>{down ? ff : n, down ? n : ff, (uint64_t)p.geo.n_expert}) {
++                    err = "incompatible routed tensor " + name;
++                    return false;
++                }
++                const auto& file = src.shard(s);
++                const auto bytes = tensor_payload_bytes(*t);
++                p.expert_tensors[l].emplace_back(file.path(), file.data_start() + t->offset, bytes);
++                offset += bytes;
++            }
++            if (offset - layer.offset != layer.total_bytes(p.geo.n_expert)) {
++                err = "incorrect expert stride in layer " + std::to_string(l);
++                return false;
++            }
++        }
++        if (offset == total) return true;
++        err = "routed bytes do not match GGUF";
++    } catch (const std::exception& e) {
++        err = e.what();
++    }
++    return false;
++}
++
+ }  // namespace
+ 
+ bool open_pack(const std::string& path, Pack& p, std::string& err) {
+@@ -25,6 +71,7 @@
+     p.tensors.clear();
+     p.experts.clear();
+     p.experts_range = {};
++    p.expert_tensors.clear();
+     p.engram = {};
+     p.gguf_path.clear();
+     p.vision = {};
+@@ -182,7 +229,10 @@
+ 
+     // the experts section and its per-layer layout
+     p.experts_range = p.file.range("experts");
+-    if (p.experts_range.empty()) {
++    const auto* shards = meta.get("g4_shards");
++    const auto* external = shards ? shards->get("expert_bytes") : nullptr;
++    const uint64_t expert_bytes = external ? external->u64() : p.experts_range.bytes;
++    if (!expert_bytes || (shards && !p.experts_range.empty())) {
+         err = path + ": missing experts section";
+         return false;
+     }
+@@ -223,8 +273,8 @@
+             long long l, gu, d, up = -1;
+             unsigned long long off, by;
+             if (!(ls >> l >> gu >> d >> off >> by) || l < 0 || l >= g.n_layers || by == 0 ||
+-                (uint64_t) off > p.experts_range.bytes ||
+-                (version < 8 && (uint64_t) by > (p.experts_range.bytes - (uint64_t) off) / (uint64_t) g.n_expert) ||
++                (uint64_t) off > expert_bytes ||
++                (version < 8 && (uint64_t) by > (expert_bytes - (uint64_t) off) / (uint64_t) g.n_expert) ||
+                 (version >= 7 && !(ls >> up))) {
+                 err = "experts.layout: bad line '" + line + "'";
+                 return false;
+@@ -250,7 +300,7 @@
+         for (int l = 0; l < g.n_layers; ++l) {
+             ExpertLayer& el = p.experts[(size_t) l];
+             if (!has_e[(size_t) l]) {
+-                if (el.blob_bytes > (p.experts_range.bytes - el.offset) / (uint64_t) g.n_expert) {
++                if (el.blob_bytes > (expert_bytes - el.offset) / (uint64_t) g.n_expert) {
+                     err = "experts.layout: layer " + std::to_string(l) + " runs past the end of experts";
+                     return false;
+                 }
+@@ -292,7 +342,7 @@
+             uint64_t sum = 0;
+             for (int e = 0; e < g.n_expert; ++e) {
+                 el.expert_off[(size_t) e] = sum;
+-                if (el.expert_bytes[(size_t) e] > p.experts_range.bytes - el.offset - sum) {
++                if (el.expert_bytes[(size_t) e] > expert_bytes - el.offset - sum) {
+                     err = "experts.layout: layer " + std::to_string(l) + " runs past the end of experts";
+                     return false;
+                 }
+@@ -300,6 +350,8 @@
+             }
+         }
+     }
++
++    if (shards && !routed_tensors(p, expert_bytes, err)) return false;
+ 
+     // Engram
+     if (const Json* ej = meta.get("engram"); ej && ej->is_object()) {
+@@ -307,7 +359,14 @@
+         const Json* sec_j = ej->get("section");
+         const std::string sec_name = sec_j && sec_j->is_string() ? sec_j->s : "engram";
+         const core::ModelFile::Section* sec = p.file.find(sec_name);
+-        if (!sec) {
++        const char* table = std::getenv("BASALT_ENGRAM_FILE");
++        const char* layout = std::getenv("BASALT_ENGRAM_LAYOUT");
++        const char* lazy = std::getenv("BASALT_ENGRAM_LAZY_OPEN");
++        if (shards && (!table || !layout || !lazy || std::strcmp(lazy, "1") || !*layout || !*table)) {
++            err = path + ": expected the Basalt-Colab hybrid layout";
++            return false;
++        }
++        if (!shards && !sec) {
+             err = path + ": meta.engram names a missing section";
+             return false;
+         }
+@@ -318,8 +377,8 @@
+             err = path + ": meta.engram is missing rows, row_bytes or row_values";
+             return false;
+         }
+-        e.path = sec->path;
+-        e.file_offset = sec->offset;
++        e.path = shards ? table : sec->path;
++        e.file_offset = shards ? 0 : sec->offset;
+         e.rows = rows_j->u64();
+         const uint64_t row_bytes_u = rb_j->u64();
+         const uint64_t row_values_u = rv_j->u64();
+@@ -336,7 +395,8 @@
+             return false;
+         }
+         e.row_bytes = (uint32_t) row_bytes_u;
+-        if (e.rows > sec->bytes / (uint64_t) e.row_bytes) {
++        if (shards ? (e.type != 20 || e.rows != 768022850 || !core::FileRange(e.path, 0, e.rows * e.row_bytes).exists())
++                   : (e.rows > sec->bytes / (uint64_t) e.row_bytes)) {
+             err = path + ": meta.engram rows exceed its section size";
+             return false;
+         }
+--- a/src/models/deepseek41/pack.hpp
++++ b/src/models/deepseek41/pack.hpp
+@@ -77,6 +77,7 @@
+     std::map<std::string, TensorRef> tensors;
+     std::vector<ExpertLayer> experts;
+     core::FileRange experts_range;
++    std::vector<std::vector<core::FileRange>> expert_tensors;
+     std::string gguf_path;    ///< the part file that holds the `gguf` section and so every tensor of `tensors`
+     EngramInfo engram;
+     core::FileRange vision;   ///< the vision/mmproj section (empty when the pack carries none)
+--- a/src/ngram/ple_reader.cpp
++++ b/src/ngram/ple_reader.cpp
+@@ -10,7 +10,16 @@
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <cstdlib>
+ #include <cstring>
++#include <fstream>
++#include <sstream>
++#ifdef __linux__
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ #include <deque>
+ #include <exception>
+ #include <mutex>
+@@ -48,6 +57,7 @@
+     std::vector<uint8_t> data;      // sets * WAYS * rb
+     std::vector<uint8_t> next;      // per-set replacement pointer
+     uint64_t used = 0;
++    std::vector<std::pair<uint32_t, uint32_t>> skip_ranges; // BASALT_COLAB_ENGRAM_MMAP: skip cold 4-gram admission
+ 
+     void init(uint64_t rows, uint32_t row_bytes = ROW_BYTES) {
+         sets = rows / WAYS;
+@@ -70,6 +80,9 @@
+     }
+     void insert(uint32_t row, const uint8_t* bytes) {
+         if (sets == 0) return;
++        for (const auto& r : skip_ranges) {
++            if (row >= r.first && row < r.second) return;
++        }
+         const uint64_t s = mix(row) % sets;
+         for (uint32_t w = 0; w < WAYS; ++w)
+             if (keys[s * WAYS + w] == row) return;
+@@ -110,7 +123,105 @@
+ // jobs into slots under it and submits them without it, so an `issue` or `collect` never waits out the submissions.
+ // A slot taken from `free_slots` belongs to the worker until it returns it there.
+ struct PleReader::Impl {
++    struct RamWindow {
++        const uint8_t* ptr = nullptr;
++        uint64_t lo = 0;
++        uint64_t hi = 0;
++        uint64_t len = 0;
++    };
+     DirectFile file;
++    const uint8_t* mmap_head = nullptr;   // BASALT_COLAB_ENGRAM_MMAP: legacy prefix tmpfs Engram head
++    uint64_t mmap_head_bytes = 0;
++    std::vector<RamWindow> ram_windows;   // multi-window RAM mmap regions [lo, hi)
++    bool lazy_pending = false;            // BASALT_ENGRAM_LAZY_OPEN: defer file/mmap until first issue()
++    std::string open_path;
++    std::string layout_path;
++
++    void unmap_windows() {
++#ifdef __linux__
++        if (mmap_head != nullptr) {
++            (void) ::munmap((void*) mmap_head, (size_t) mmap_head_bytes);
++            mmap_head = nullptr;
++            mmap_head_bytes = 0;
++        }
++        for (const auto& w : ram_windows) {
++            if (w.ptr != nullptr && w.len > 0) (void) ::munmap((void*) w.ptr, (size_t) w.len);
++        }
++#endif
++        ram_windows.clear();
++    }
++
++    bool ensure_opened(std::string& err) {
++        if (!lazy_pending) return true;
++        unmap_windows();
++        cache.skip_ranges.clear();
++        std::string ssd_path;
++        struct PendingRam { std::string path; uint64_t lo; uint64_t hi; };
++        std::vector<PendingRam> pending_ram;
++        if (!layout_path.empty()) {
++            std::ifstream in(layout_path);
++            if (!in.is_open()) {
++                err = "PleReader: cannot open BASALT_ENGRAM_LAYOUT " + layout_path;
++                return false;
++            }
++            std::string line;
++            while (std::getline(in, line)) {
++                if (line.empty() || line[0] == '#') continue;
++                std::istringstream iss(line);
++                std::string kind;
++                if (!(iss >> kind)) continue;
++                if (kind == "ssd") {
++                    iss >> ssd_path;
++                } else if (kind == "ram") {
++                    PendingRam pr{};
++                    if (iss >> pr.path >> pr.lo >> pr.hi && pr.hi > pr.lo) pending_ram.push_back(std::move(pr));
++                } else if (kind == "cache_skip") {
++                    uint32_t rlo = 0, rhi = 0;
++                    if (iss >> rlo >> rhi && rhi > rlo) cache.skip_ranges.emplace_back(rlo, rhi);
++                }
++            }
++        }
++        const std::string backing = !layout_path.empty() ? ssd_path : open_path;
++        if (!backing.empty()) {
++            if (!file.open(backing, err, 0, /*mapped_elsewhere=*/true)) return false;
++            const uint64_t fsize = file.size();
++            if (table_offset > fsize || n_rows > (fsize - table_offset) / (uint64_t) row_bytes) {
++                err = "PleReader: the table extends past the end of " + backing;
++                file.close();
++                return false;
++            }
++        }
++#ifdef __linux__
++        for (const auto& pr : pending_ram) {
++            const uint64_t want = pr.hi - pr.lo;
++            const int mfd = ::open(pr.path.c_str(), O_RDONLY | O_CLOEXEC);
++            struct stat mst{};
++            if (mfd < 0 || ::fstat(mfd, &mst) != 0 || (uint64_t) mst.st_size < want) {
++                if (mfd >= 0) ::close(mfd);
++                unmap_windows();
++                file.close();
++                err = "PleReader: cannot map RAM window " + pr.path;
++                return false;
++            }
++            void* mp = ::mmap(nullptr, (size_t) want, PROT_READ, MAP_SHARED, mfd, 0);
++            ::close(mfd);
++            if (mp == MAP_FAILED) {
++                unmap_windows();
++                file.close();
++                err = "PleReader: mmap failed for " + pr.path;
++                return false;
++            }
++            (void) ::madvise(mp, (size_t) want, MADV_RANDOM);
++            ram_windows.push_back(RamWindow{(const uint8_t*) mp, pr.lo, pr.hi, want});
++        }
++#endif
++        if (!file.is_open() && ram_windows.empty()) {
++            err = "PleReader: lazy layout configured neither ssd nor ram windows";
++            return false;
++        }
++        lazy_pending = false;
++        return true;
++    }
+     const uint8_t* mapped_data = nullptr;   // RAM mode: the table, which the opener keeps in memory
+     bool ram_mode = false;
+     uint64_t table_offset = 0;
+@@ -228,7 +339,7 @@
+     /// When the next keep-alive read is due, or < 0 when none is: it is off, the reader failed, or no rows
+     /// were asked for within the window (then the SSD may sleep; the next `issue` re-arms it).
+     double keepalive_due(double now) const {
+-        if (keep_us <= 0 || !error.empty() || last_issue_us <= 0 || now - last_issue_us > keep_window_us) return -1;
++        if (lazy_pending || !file.is_open() || keep_us <= 0 || !error.empty() || last_issue_us <= 0 || now - last_issue_us > keep_window_us) return -1;
+         return last_read_us + keep_us;
+     }
+ 
+@@ -411,13 +522,45 @@
+     if (max_inflight == 0 || max_inflight > 1024) { err = "PleReader: max_inflight must be 1..1024"; return false; }
+     if (row_bytes == 0 || row_bytes > PAGE) { err = "PleReader: row_bytes must be 1..4096"; return false; }
+     // the table is a section of the model file, which the expert source maps and the loaders read
+-    if (!impl_->file.open(path, err, 0, /*mapped_elsewhere=*/true)) return false;
+     impl_->row_bytes = row_bytes;
+-    const uint64_t fsize = impl_->file.size();
+-    if (table_offset > fsize || n_rows > (fsize - table_offset) / (uint64_t) row_bytes) {
+-        err = "PleReader: the table extends past the end of " + path;
+-        close();
+-        return false;
++    impl_->open_path = path;
++    impl_->layout_path.clear();
++    impl_->lazy_pending = false;
++    const char* lazy_env = std::getenv("BASALT_ENGRAM_LAZY_OPEN");
++    const char* layout_env = std::getenv("BASALT_ENGRAM_LAYOUT");
++    const bool want_lazy = (lazy_env && std::strcmp(lazy_env, "1") == 0);
++    if (want_lazy) {
++        if (layout_env && *layout_env) impl_->layout_path = layout_env;
++        impl_->lazy_pending = true;
++    } else {
++        if (!impl_->file.open(path, err, 0, /*mapped_elsewhere=*/true)) return false;
++        const uint64_t fsize = impl_->file.size();
++        if (table_offset > fsize || n_rows > (fsize - table_offset) / (uint64_t) row_bytes) {
++            err = "PleReader: the table extends past the end of " + path;
++            close();
++            return false;
++        }
++#ifdef __linux__
++        {
++            const char* mm_env = std::getenv("BASALT_ENGRAM_MMAP");
++            const bool want_mm = (table_offset == 0) &&
++                ((mm_env && std::strcmp(mm_env, "1") == 0) ||
++                 ((!mm_env || std::strcmp(mm_env, "0") != 0) && path.rfind("/mnt/ram/", 0) == 0));
++            if (want_mm) {
++                const int mfd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
++                struct stat mst{};
++                if (mfd >= 0 && ::fstat(mfd, &mst) == 0 && mst.st_size > 0) {
++                    void* mp = ::mmap(nullptr, (size_t) mst.st_size, PROT_READ, MAP_SHARED, mfd, 0);
++                    if (mp != MAP_FAILED) {
++                        impl_->mmap_head = (const uint8_t*) mp;
++                        impl_->mmap_head_bytes = (uint64_t) mst.st_size;
++                        (void) ::madvise(mp, (size_t) mst.st_size, MADV_RANDOM);
++                    }
++                }
++                if (mfd >= 0) ::close(mfd);
++            }
++        }
++#endif
+     }
+     impl_->table_offset = table_offset;
+     impl_->n_rows = n_rows;
+@@ -489,6 +632,9 @@
+                 if (c[i].tag != DirectFile::WAKE_TAG) m.free_slots.push_back((uint32_t) c[i].tag);
+         }
+     }
++    m.unmap_windows();
++    m.lazy_pending = false;
++    m.cache.skip_ranges.clear();
+     m.file.close();
+     m.mapped_data = nullptr;
+     m.ram_mode = false;
+@@ -507,7 +653,7 @@
+     m.last_issue_us = m.last_read_us = 0;
+ }
+ 
+-bool PleReader::is_open() const { return impl_->ram_mode || impl_->file.is_open(); }
++bool PleReader::is_open() const { return impl_->ram_mode || impl_->file.is_open() || impl_->lazy_pending || !impl_->ram_windows.empty(); }
+ uint32_t PleReader::row_bytes() const { return impl_->row_bytes; }
+ uint64_t PleReader::ram_bytes() const { return impl_->ram_mode ? impl_->n_rows * (uint64_t) impl_->row_bytes : 0; }
+ 
+@@ -559,6 +705,16 @@
+     const double now = now_us();
+     const bool rearm = m.keep_us > 0 && (m.last_issue_us <= 0 || now - m.last_issue_us > m.keep_window_us);
+     m.last_issue_us = now;
++    if (m.lazy_pending) {
++        std::string lerr;
++        if (!m.ensure_opened(lerr)) {
++            if (m.error.empty()) m.error = lerr.empty() ? "PleReader: lazy open failed" : lerr;
++            m.tickets[id].pending = 0;
++            lk.unlock();
++            m.cv_done.notify_all();
++            return Ticket{id};
++        }
++    }
+     const uint32_t rb = m.row_bytes;
+     for (size_t i = 0; i < n; ++i) {
+         uint8_t* dst = out_raw + i * rb;
+@@ -567,12 +723,27 @@
+             std::memset(dst, 0, rb);
+             continue;
+         }
++        const uint64_t at = m.table_offset + (uint64_t) rows[i] * rb;
++        if (m.mmap_head != nullptr && at + rb <= m.mmap_head_bytes) {
++            std::memcpy(dst, m.mmap_head + at, rb);
++            ++m.stats.cache_hits;
++            continue;
++        }
++        bool win_hit = false;
++        for (const auto& w : m.ram_windows) {
++            if (at >= w.lo && at + rb <= w.hi) {
++                std::memcpy(dst, w.ptr + (at - w.lo), rb);
++                ++m.stats.cache_hits;
++                win_hit = true;
++                break;
++            }
++        }
++        if (win_hit) continue;
+         if (const uint8_t* hit = m.cache.find(rows[i])) {
+             std::memcpy(dst, hit, rb);
+             ++m.stats.cache_hits;
+             continue;
+         }
+-        const uint64_t at = m.table_offset + (uint64_t) rows[i] * rb;
+         const uint64_t first = at / PAGE * PAGE;
+         miss.push_back(Miss{first, (uint32_t) (at - first), rows[i], dst});
+     }
+@@ -580,6 +751,13 @@
+         m.tickets[id].pending = 0;
+         lk.unlock();
+         if (rearm) m.cv_work.notify_one();   // the keep-alive had lapsed: start it again
++        return Ticket{id};
++    }
++    if (!m.file.is_open()) {
++        if (m.error.empty()) m.error = "PleReader: row missed RAM windows with no SSD backing";
++        m.tickets[id].pending = 0;
++        lk.unlock();
++        m.cv_done.notify_all();
+         return Ticket{id};
+     }
+     // the ticket is known before its reads are planned; it completes once every page it counts is read

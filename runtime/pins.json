@@ -1,0 +1,76 @@
+{
+  "repo_id": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+  "sha": "d84dcdef7b153330554f89c54070152486b12b8f",
+  "disk": [
+    {
+      "rfilename": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+      "size": 5782365,
+      "sha256": "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0"
+    },
+    {
+      "rfilename": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf",
+      "size": 49955898528,
+      "sha256": "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0"
+    },
+    {
+      "rfilename": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf",
+      "size": 49950677152,
+      "sha256": "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993"
+    },
+    {
+      "rfilename": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf",
+      "size": 48971472032,
+      "sha256": "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0"
+    },
+    {
+      "rfilename": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf",
+      "size": 16419623840,
+      "sha256": "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773"
+    },
+    {
+      "rfilename": "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf",
+      "size": 7976914912,
+      "sha256": "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887"
+    },
+    {
+      "rfilename": "mmproj-BF16.gguf",
+      "size": 972208288,
+      "sha256": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346"
+    }
+  ],
+  "table": {
+    "rfilename": "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00005-of-00005.gguf",
+    "size": 110595290592,
+    "sha256": "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"
+  },
+  "edit": {
+    "rfilename": "abliteration-edit.npz",
+    "size": 43436,
+    "sha256": "a9260cd27c35e3a363bac0b279e8f56557155ae85b5ed17de37d3bd33b8e76f4",
+    "source_repo": "mrfakename/DeepSeek-V4.1-Flash-1214-abliterated-GGUF",
+    "source_revision": "c3f88eeaac614b65e09c33b062b18cb954cf6321"
+  },
+  "pack_bytes": 17991849420,
+  "sections": {
+    "tokenizer/chat_template.jinja": "0bafd715f47eba5e428028ee0f274e4774c9b15f4aae5bc31195b32c6eeb6b74",
+    "tokenizer/merges.txt": "547bace837acea98652eef5669c9b01cee1c73ad1d2a44d6fdce9e6a81c22147",
+    "tokenizer/token_type.json": "0a61021438e5ce6041133495f18fc360a6587aea748b17d953f552d2119ba51e",
+    "tokenizer/tokenizer.json": "f2dd2564efc932af1c394e9d5cc3fc384e4fe7432baedc478db1baa0e4b72990",
+    "tokenizer/vocab.json": "2f0bf5b31f4aa191d5d0d78291927a4f28c9ceb498a5e345b97e926c4cb99c1a",
+    "dense": "2139a4adc9317f8f4d7886083e1868cc01f68e3b5803137332344e3ba55450e7",
+    "dense.index": "6743c4f0dc2cd6b6e77c983f3a2340eef1ed6078433828eb12d3c9f4f33e15af",
+    "experts.layout": "49ce4d9f1876d8821243c710b77badad8acf32b8f4e35517258f0cc27fee2654",
+    "gguf": "153fee15ea2c91d428c7f7641b52759dfa420ccc66cef3d83751052b7e6f487f",
+    "vision/mmproj": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346",
+    "dspark/gguf": "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887",
+    "meta": "c6b64a419ef73e5d4a7a2c32eadf024541f15c81b1beff5b6956026b4b4b700d"
+  },
+  "unchanged_gguf": "f07fc7dabd361b2d16bc3f86f2a03edf0f5d6f8b2f943de5dbf8668de7076079",
+  "descriptor": {
+    "path": "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
+    "size": 192,
+    "fingerprint_sha256_first_last_64mib_and_size": "91a787fe77107289ea0cfdd9b5be946602810a32821731866e9473ee744d7816"
+  },
+  "ssd_bytes": 45097047328,
+  "profile_sha256": "c19861de959fc354187296dfe07f14524781ca712d7a001610c7e71206294bcd"
+}

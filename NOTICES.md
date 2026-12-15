@@ -1,0 +1,8 @@
+# 来源和许可
+
+- [Basalt](https://github.com/jesdga95/basalt/tree/aaec0942c50a7c5877833cab6fc7a8b99df29564) · [MIT](licenses/Basalt.txt)。运行时取此提交并应用 `runtime/ops/{convert,engine}.patch`，让原生转换器和引擎直接使用 GGUF 专家分片和外置 Engram。上游完整依赖许可见 [THIRD_PARTY_LICENSES](https://github.com/jesdga95/basalt/blob/aaec0942c50a7c5877833cab6fc7a8b99df29564/THIRD_PARTY_LICENSES)。
+- [HyacinthLo/basalt-colab](https://github.com/HyacinthLo/basalt-colab/tree/6b8197c5a02238c5c590d305b29a0bba20c1d658/basalt_colab/vm) · [MIT](licenses/HyacinthLo.txt)。`runtime/ops/basalt_jobs.py` 取自上游的多窗规划函数，`runtime/ops/engine.patch` 适配了其 PleReader 补丁，`runtime/adapter/hyacinthlo/` 保留 C 编辑器并将 Python 入口适配到单文件 Basalt v3。
+- [Unsloth 1214 GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/tree/d84dcdef7b153330554f89c54070152486b12b8f) · MIT。`runtime/ops/set_split.py` 来自该仓的 [engram/set_split.py](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/d84dcdef7b153330554f89c54070152486b12b8f/engram/set_split.py)，只用于修改分片描述头。基础模型：[DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)。
+- [mrfakename 1214 rank-2 编辑](https://huggingface.co/mrfakename/DeepSeek-V4.1-Flash-1214-abliterated-GGUF/tree/c3f88eeaac614b65e09c33b062b18cb954cf6321) · MIT。运行时只取 `abliteration-edit.npz`，和模型分片一样，按 `runtime/pins.json` 中的版本、大小和 SHA-256 校验。仓库不含权重。
+
+两个入口共用一份笔记本。终端直接使用 [Google Colab CLI 的 Notebook 执行器](https://github.com/googlecolab/google-colab-cli/blob/v0.8.1/src/colab_cli/commands/execution.py)，浏览器用法参考 [Unsloth 的 DeepSeek 笔记本](https://github.com/unslothai/notebooks/blob/main/nb/DeepSeek_V4.1_Flash_%28748B-A16B%29-Conversational.ipynb) 的“全部运行”流程。

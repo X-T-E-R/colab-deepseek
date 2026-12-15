@@ -1,0 +1,58 @@
+--- a/tools/convert/convert.py
++++ b/tools/convert/convert.py
+@@ -306,7 +306,7 @@
+     err = None
+     try:
+         print("reading the source GGUFs ...", flush=True)
+-        model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
++        model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None or a.g4_shards else frozenset(),
+                               size_of=lambda name, t: arch.own_section_bytes(name, t))
+         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
+         kv, tensors = source_tensors(model, arch.own_sections)
+@@ -332,6 +332,9 @@
+             dense = S.Dense(model, a.compat_bf16, arch)
+             # a dense model (no routed experts, qwen4exp's n_expert 0) has no experts section
+             experts = S.Experts(model) if any(n.endswith("_exps.weight") for n in model.where) else None
++        if a.g4_shards and (base or arch.name != 'deepseek41' or model.short != {'per_layer_token_embd.weight'}
++                            or not experts or experts.n_expert != 384 or experts.n_layers != 40):
++            die('--g4-shards requires the 1214 40x384 split GGUF and external Engram descriptor')
+         mtp = S.Mtp(a.mtp_source, a.mtp_dense) if a.mtp_source else None
+         n_vocab = len(kv.get("tokenizer.ggml.tokens") or []) or None
+         draft_vocab = S.draft_vocab_bytes(a.draft_vocab, n_vocab) if a.draft_vocab else None
+@@ -371,7 +374,8 @@
+             job.chunks("dense", dense.chunks())
+             job.bytes("dense.index", dense.index_text())
+             if experts is not None:
+-                job.chunks("experts", experts.chunks(), experts.total)
++                if not a.g4_shards:
++                    job.chunks("experts", experts.chunks(), experts.total)
+                 job.bytes("experts.layout", experts.layout_text())
+             t = time.time()
+             offs = w.add_parts("gguf", [(src, off, size) for _, src, off, size, _ in tensors], TENSOR_ALIGN)
+@@ -380,6 +384,8 @@
+             own_entries = {}
+             copied = []
+             for name, section in arch.own_sections.items():
++                if a.g4_shards:
++                    continue
+                 t = own[name]
+                 if name in model.short:   # its shard stops after the header: the same tensor's section in the base
+                     size = arch.own_section_bytes(name, t)
+@@ -498,6 +504,9 @@
+                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
+                 **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta else {}),
+             }
++            if a.g4_shards:
++                meta['g4_shards'] = {'expert_bytes': experts.total, 'engram': 'basalt-colab-hybrid'}
++                del meta['engram']['section']
+             if mtp_lost:
+                 meta["mtp"] = None   # the MTP layer was left out
+             if mtp_gguf is not None:
+@@ -574,6 +583,7 @@
+     ap.add_argument("--sections-from", metavar="PACK.basalt",
+                     help="with --checkpoint or --gguf: the drafter and vision projector come from this .basalt; everything "
+                          "else from the checkpoint or the GGUF")
++    ap.add_argument("--g4-shards", action="store_true", help="1214 IQ2_XXS: load routed experts from GGUF and Engram from a verified hybrid layout")
+     ap.add_argument("--gguf", action="append", metavar="FILE",
+                     help="the model's GGUF: shard 1 of a split model (the others are found beside it), or repeat per shard")
+     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")
